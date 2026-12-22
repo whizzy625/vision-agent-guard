@@ -1,0 +1,14 @@
+services:
+  vision-agent-guard:
+    build: .
+    container_name: vision-agent-guard
+    ports:
+      - "8000:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - MOCK_MODE=${MOCK_MODE:-true}
+    volumes:
+      - ./data:/app/data
+      - ./eval/output:/app/eval/output

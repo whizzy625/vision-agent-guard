@@ -1,0 +1,14 @@
+# Core pipeline, API, RAG, and testing (lightweight, fast install on Apple Silicon / CPU)
+pydantic>=2.7,<3
+python-dotenv>=1.0,<2
+numpy>=1.26,<3
+Pillow>=10.0,<13
+openai>=1.40,<3
+rank-bm25>=0.2.2,<1
+faiss-cpu>=1.8.0
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+python-multipart>=0.0.9
+gradio>=4.44,<6
+httpx>=0.27,<1
+pytest>=8.0,<9

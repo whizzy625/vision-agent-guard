@@ -1,0 +1,30 @@
+[
+  {
+    "image": "images/normal_01.jpg",
+    "category": "normal",
+    "zone_id": "exhibition_hall",
+    "is_anomaly": false,
+    "note": "白名单正脸正常光线通行（期望直接放行，不触发 VLM）"
+  },
+  {
+    "image": "images/hard_pos_mask_01.jpg",
+    "category": "hard_pos",
+    "zone_id": "exhibition_hall",
+    "is_anomaly": false,
+    "note": "白名单员工佩戴口罩，相似度落入灰区（期望 VLM 放行）"
+  },
+  {
+    "image": "images/poster_01.jpg",
+    "category": "poster_or_screen",
+    "zone_id": "exhibition_hall",
+    "is_anomaly": false,
+    "note": "展区宣传海报人像（期望 VLM 识别为 poster_or_screen 并抑制告警）"
+  },
+  {
+    "image": "images/stranger_01.jpg",
+    "category": "stranger",
+    "zone_id": "server_corridor",
+    "is_anomaly": true,
+    "note": "未登记陌生人进入核心机房通道（期望触发 SOP-04 并派发 P1 工单）"
+  }
+]

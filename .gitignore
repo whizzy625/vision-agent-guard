@@ -1,0 +1,39 @@
+# Environment & secrets
+.env
+*.local
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Local IDE / machine-specific workspace settings
+.vscode/
+*.code-workspace
+
+# Local runtime artifacts, weights & private datasets/photos
+data/guard.db
+data/guard.db-*
+data/gallery/*.jpg
+data/gallery/*.jpeg
+data/gallery/*.png
+data/gallery/*.bmp
+data/gallery/*.webp
+data/hard_cases/images/
+data/hard_cases/labels.json
+data/self_test/*.jpg
+data/self_test/*.jpeg
+data/self_test/*.png
+data/self_test/*.bmp
+data/self_test/*.webp
+eval/output/
+*.pt
+*.onnx
+
+# Private personal study / interview notes
+docs/*.docx
+docs/INTERVIEW_QA.md
+
+.DS_Store
