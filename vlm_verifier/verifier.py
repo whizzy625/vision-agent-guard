@@ -4,7 +4,7 @@ import base64
 import io
 import json
 from pathlib import Path
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from PIL import Image, ImageDraw
 
@@ -123,6 +123,12 @@ def encode_dual_images(image_path: str | Path, detection: Detection) -> Tuple[st
         return _pil_to_b64_jpeg(annotated), _pil_to_b64_jpeg(crop)
 
 
+def encode_reference_image(image_path: str | Path) -> str:
+    """Encode an enrolled gallery portrait as base64 JPEG for 1-to-1 VLM identity verification."""
+    with Image.open(image_path) as img:
+        return _pil_to_b64_jpeg(img.convert("RGB"), max_side=768, quality=85)
+
+
 def _pil_to_b64_jpeg(image: Image.Image, max_side: int = 1280, quality: int = 85) -> str:
     work = image.copy()
     work.thumbnail((max_side, max_side))
@@ -157,16 +163,22 @@ class VLMVerifier:
         image_path: str | Path,
         items: Sequence[Tuple[int, Detection, RecognitionMatch, RouteDecision]],
         zone_id: str,
+        reference_paths: Optional[Dict[int, Path]] = None,
     ) -> Tuple[Dict[int, VLMVerdict], int]:
         """Verify multiple routed targets in ONE VLM call using numbered bounding boxes.
 
+        For a single routed gray-zone / blacklist target, delegates to verify() with the
+        enrolled reference portrait for 1-to-1 identity comparison.
         Returns ({target_id: VLMVerdict}, api_calls_used).
         """
         if not items:
             return {}, 0
         if len(items) == 1:
             tid, det, match, dec = items[0]
-            verdict, attempts = self.verify(image_path, det, match, dec, zone_id)
+            ref_path = reference_paths.get(tid) if reference_paths else None
+            verdict, attempts = self.verify(
+                image_path, det, match, dec, zone_id, reference_image_path=ref_path
+            )
             return {tid: verdict}, attempts
 
         if self.mock_mode or self._client is None:
@@ -239,30 +251,49 @@ class VLMVerifier:
         match: RecognitionMatch,
         decision: RouteDecision,
         zone_id: str,
+        reference_image_path: str | Path | None = None,
     ) -> Tuple[VLMVerdict, int]:
-        """Verify a routed frame. Returns (VLMVerdict, attempts_used)."""
+        """Verify a routed frame. Optionally includes the enrolled gallery portrait for 1-to-1 comparison.
+
+        Returns (VLMVerdict, attempts_used).
+        """
         if self.mock_mode or self._client is None:
             return self._mock_verify(Path(image_path), match, decision, zone_id), 1
 
         full_b64, crop_b64 = encode_dual_images(image_path, detection)
+        user_content: List[dict] = []
+        ref_note = ""
+        use_ref = (
+            reference_image_path is not None
+            and Path(reference_image_path).exists()
+            and decision.bucket in {"gray_zone", "blacklist_hit"}
+        )
+        if use_ref:
+            ref_note = (
+                f"\n补充核验：第 3 张图是底库登记的「{match.identity}」正脸证件照。"
+                "请直接对比两张人脸的眉眼、鼻梁、脸型与发际线等可见特征："
+                "只有确认为同一人且无恶意风险/翻拍欺骗时才可放行；"
+                "若明显不是同一人（即使戴口罩或光照正常），必须判为 is_valid_alert=true（unauthorized_intrusion）。"
+                "请在 scene_description 中明确写出与底库照片的比对结论。"
+            )
+
         user_context = (
             f"监控区域: {zone_id}\n"
             f"小模型初筛结果: identity={match.identity}, similarity={match.similarity:.3f}, "
             f"is_blacklist={match.is_blacklist}\n"
-            f"路由原因: {decision.reason}\n"
-            "请结合完整场景图与局部裁剪图输出 JSON 研判结果。"
+            f"路由原因: {decision.reason}{ref_note}\n"
+            "请结合提供的图像输出 JSON 研判结果。"
         )
+        user_content.append({"type": "text", "text": user_context})
+        user_content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{full_b64}"}})
+        user_content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{crop_b64}"}})
+        if use_ref and reference_image_path is not None:
+            ref_b64 = encode_reference_image(reference_image_path)
+            user_content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{ref_b64}"}})
 
         messages = [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": user_context},
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{full_b64}"}},
-                    {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{crop_b64}"}},
-                ],
-            },
+            {"role": "user", "content": user_content},
         ]
 
         last_error = ""

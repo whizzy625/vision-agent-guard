@@ -42,6 +42,7 @@ class FrameAnalysisResult:
     zone_id: str
     mode: str  # "real" | "mock"
     targets: List[TargetAnalysis] = field(default_factory=list)
+    active_thresholds: Dict[str, float] = field(default_factory=dict)
     vlm_calls_made: int = 0
     cv_latency_ms: float = 0.0
     vlm_latency_ms: float = 0.0
@@ -65,6 +66,7 @@ class FrameAnalysisResult:
         return {
             "image_path": self.image_path,
             "zone_id": self.zone_id,
+            "active_thresholds": self.active_thresholds,
             "mode": self.mode,
             "triggered_vlm": self.triggered_vlm,
             "vlm_calls_made": self.vlm_calls_made,
@@ -142,10 +144,16 @@ class VisionAgentGuardPipeline:
 
         targets: List[TargetAnalysis] = []
         routed_items: List[Tuple[int, Detection, RecognitionMatch, RouteDecision]] = []
+        low_thr, pass_thr = self.settings.get_zone_thresholds(zone_id)
         for idx, det in enumerate(detections, start=1):
             t_rec = time.perf_counter()
             match = self.recognizer.recognize(image_path, det)
-            route = self.router.route(match, non_working_hours=off_hours)
+            route = self.router.route(
+                match,
+                non_working_hours=off_hours,
+                low_threshold=low_thr,
+                pass_threshold=pass_thr,
+            )
             cv_ms += (time.perf_counter() - t_rec) * 1000.0
 
             analysis = TargetAnalysis(detection=det, match=match, route=route)
@@ -154,11 +162,20 @@ class VisionAgentGuardPipeline:
                 routed_items.append((idx, det, match, route))
 
         # Batch multi-box VLM verification: N routed people -> 1 numbered-box API call!
+        # Single gray-zone / blacklist match also passes its enrolled gallery portrait for 1-to-1 comparison.
         vlm_ms = 0.0
         vlm_calls = 0
         if routed_items:
+            ref_paths: Dict[int, Path] = {}
+            for tid, _, match, route in routed_items:
+                if route.bucket in {"gray_zone", "blacklist_hit"}:
+                    ref_p = self.recognizer.get_reference_path(match.identity, match.is_blacklist)
+                    if ref_p is not None:
+                        ref_paths[tid] = ref_p
             t_vlm = time.perf_counter()
-            verdicts, vlm_calls = self.verifier.verify_batch(image_path, routed_items, zone_id)
+            verdicts, vlm_calls = self.verifier.verify_batch(
+                image_path, routed_items, zone_id, reference_paths=ref_paths
+            )
             vlm_ms = (time.perf_counter() - t_vlm) * 1000.0
             per_target_vlm_ms = vlm_ms / len(routed_items)
             for tid, _, _, _ in routed_items:
@@ -196,6 +213,7 @@ class VisionAgentGuardPipeline:
             zone_id=zone_id,
             mode="mock" if self.mock_mode else "real",
             targets=targets,
+            active_thresholds={"low": low_thr, "pass": pass_thr},
             vlm_calls_made=vlm_calls,
             cv_latency_ms=cv_ms,
             vlm_latency_ms=vlm_ms,

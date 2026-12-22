@@ -31,11 +31,26 @@ class Settings:
 
     # Dual-threshold routing (ArcFace cosine similarity via FAISS IndexFlatIP)
     whitelist_pass_threshold: float = field(
-        default_factory=lambda: float(os.getenv("WHITELIST_PASS_THRESHOLD", "0.75"))
+        default_factory=lambda: float(os.getenv("WHITELIST_PASS_THRESHOLD", "0.70"))
     )
     gray_zone_low_threshold: float = field(
         default_factory=lambda: float(os.getenv("GRAY_ZONE_LOW_THRESHOLD", "0.40"))
     )
+    # Per-zone risk-tiered thresholds: (low_threshold, pass_threshold)
+    # Open low-risk areas favor cost savings; high-security areas stay stricter.
+    zone_thresholds: dict[str, tuple[float, float]] = field(
+        default_factory=lambda: {
+            "exhibition_hall": (0.35, 0.65),
+            "north_gate": (0.40, 0.70),
+            "warehouse_dock": (0.40, 0.72),
+            "server_corridor": (0.45, 0.80),
+        }
+    )
+
+    def get_zone_thresholds(self, zone_id: str) -> tuple[float, float]:
+        return self.zone_thresholds.get(
+            zone_id, (self.gray_zone_low_threshold, self.whitelist_pass_threshold)
+        )
 
     # Detection & Soft-NMS settings
     yolo_model_path: str = field(default_factory=lambda: os.getenv("YOLO_MODEL_PATH", "yolov8n.pt"))

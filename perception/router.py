@@ -43,8 +43,19 @@ class DualThresholdRouter:
         self.pass_threshold = pass_threshold
         self.low_threshold = low_threshold
 
-    def route(self, match: RecognitionMatch, non_working_hours: bool = False) -> RouteDecision:
-        if match.is_blacklist and match.similarity >= self.low_threshold:
+    def route(
+        self,
+        match: RecognitionMatch,
+        non_working_hours: bool = False,
+        low_threshold: float | None = None,
+        pass_threshold: float | None = None,
+    ) -> RouteDecision:
+        low_thr = self.low_threshold if low_threshold is None else low_threshold
+        pass_thr = self.pass_threshold if pass_threshold is None else pass_threshold
+        if not (0.0 <= low_thr < pass_thr <= 1.0):
+            raise ValueError(f"Invalid zone thresholds: require 0 <= low ({low_thr}) < pass ({pass_thr}) <= 1")
+
+        if match.is_blacklist and match.similarity >= low_thr:
             return RouteDecision(
                 action=RouteAction.ROUTE_TO_VLM,
                 bucket="blacklist_hit",
@@ -58,20 +69,20 @@ class DualThresholdRouter:
                 reason="Person detected without clear face embedding; send full scene to VLM.",
             )
 
-        if match.similarity >= self.pass_threshold:
+        if match.similarity >= pass_thr:
             return RouteDecision(
                 action=RouteAction.DIRECT_PASS,
                 bucket="whitelist_high",
-                reason=f"High-confidence whitelist match ({match.identity}, sim={match.similarity:.3f} >= {self.pass_threshold:.2f}).",
+                reason=f"High-confidence whitelist match ({match.identity}, sim={match.similarity:.3f} >= {pass_thr:.2f}).",
             )
 
-        if match.similarity >= self.low_threshold:
+        if match.similarity >= low_thr:
             return RouteDecision(
                 action=RouteAction.ROUTE_TO_VLM,
                 bucket="gray_zone",
                 reason=(
-                    f"Low-confidence gray zone ({self.low_threshold:.2f} <= sim={match.similarity:.3f} "
-                    f"< {self.pass_threshold:.2f}); check occlusion/light/poster with VLM."
+                    f"Low-confidence gray zone ({low_thr:.2f} <= sim={match.similarity:.3f} "
+                    f"< {pass_thr:.2f}); verify identity and occlusion/light/poster with VLM."
                 ),
             )
 
@@ -79,11 +90,11 @@ class DualThresholdRouter:
             return RouteDecision(
                 action=RouteAction.ROUTE_TO_VLM,
                 bucket="off_hours_unverified",
-                reason=f"Unregistered person during non-working hours (sim={match.similarity:.3f}).",
+                reason=f"Unregistered person during non-working hours (sim={match.similarity:.3f} < {low_thr:.2f}).",
             )
 
         return RouteDecision(
             action=RouteAction.ROUTE_TO_VLM,
             bucket="stranger_low",
-            reason=f"Suspected stranger alert (sim={match.similarity:.3f} < {self.low_threshold:.2f}); verify context with VLM.",
+            reason=f"Suspected stranger alert (sim={match.similarity:.3f} < {low_thr:.2f}); verify context with VLM.",
         )

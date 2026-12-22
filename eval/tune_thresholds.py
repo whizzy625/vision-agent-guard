@@ -16,6 +16,8 @@ from perception.recognizer import SUPPORTED_IMAGE_EXTS
 
 def infer_bucket_label(filename: str) -> str:
     low = filename.lower()
+    if low.startswith("lfw_normal_"):
+        return "normal_pos"
     if any(k in low for k in ("stranger", "street", "group", "unknown", "blacklist")):
         return "stranger"
     if any(k in low for k in ("mask", "dark", "low_light", "side", "glass", "occlusion", "hard", "poster", "screen")):

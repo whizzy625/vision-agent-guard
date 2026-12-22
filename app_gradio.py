@@ -49,8 +49,10 @@ def run_demo(image: Image.Image, zone_id: str, non_working_hours: bool) -> Tuple
         annotated = _annotate(tmp_path, data)
 
         mode_label = "真实模型 (YOLOv8 + ArcFace + Qwen3-VL)" if data["mode"] == "real" else "模拟演示模式"
+        thr = data.get("active_thresholds", {})
+        thr_text = f"`low={thr.get('low', 0.40):.2f} / pass={thr.get('pass', 0.70):.2f}`" if thr else ""
         lines = [
-            f"### 运行模式：`{mode_label}` | 区域：`{zone_id}`",
+            f"### 运行模式：`{mode_label}` | 区域：`{zone_id}` | 本区阈值：{thr_text}",
             (
                 f"- 检出人数：**{len(data['targets'])}** | VLM 调用次数：**{data['vlm_calls_made']}** 次（多人合照已自动合并为一图多框单次调用）"
             ),
@@ -141,9 +143,14 @@ with gr.Blocks(title="vision-agent-guard Demo") as demo:
             with gr.Column():
                 img_in = gr.Image(type="pil", label="上传场景图 / 摄像头拍照")
                 zone_in = gr.Dropdown(
-                    choices=["exhibition_hall", "north_gate", "server_corridor", "warehouse_dock"],
-                    value="exhibition_hall",
-                    label="监控区域 (zone_id)",
+                    choices=[
+                        ("exhibition_hall（主展厅·低风险：0.35 / 0.65）", "exhibition_hall"),
+                        ("north_gate（园区北门·中风险：0.40 / 0.70）", "north_gate"),
+                        ("warehouse_dock（仓库出入口·中高风险：0.40 / 0.72）", "warehouse_dock"),
+                        ("server_corridor（核心机房通道·高风险：0.45 / 0.80）", "server_corridor"),
+                    ],
+                    value="north_gate",
+                    label="监控区域 (zone_id · 自动切换对应阈值)",
                 )
                 off_hours_in = gr.Checkbox(value=False, label="非工作时段（触发更严格核查）")
                 btn = gr.Button("开始分析", variant="primary")

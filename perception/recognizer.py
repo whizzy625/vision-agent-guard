@@ -89,6 +89,7 @@ class ArcFaceRecognizer:
         self._app = None
         self._index = _CosineIndex(dim=512)
         self._identities: List[Tuple[str, bool]] = []  # (name, is_blacklist)
+        self._identity_paths: List[Path] = []
 
         if not self.mock_mode:
             try:
@@ -117,6 +118,7 @@ class ArcFaceRecognizer:
             name = stem[len("blacklist_") :] if is_blacklist else stem
             self._index.add(embedding)
             self._identities.append((name, is_blacklist))
+            self._identity_paths.append(img_path)
 
     def _extract_embedding_from_file(self, image_path: Path) -> Optional[np.ndarray]:
         import cv2  # type: ignore
@@ -138,6 +140,13 @@ class ArcFaceRecognizer:
     def list_identities(self) -> List[Tuple[str, bool]]:
         return list(self._identities)
 
+    def get_reference_path(self, identity: str, is_blacklist: bool = False) -> Optional[Path]:
+        """Return the enrolled gallery image path for 1-to-1 VLM comparison."""
+        for (name, bl), path in zip(self._identities, self._identity_paths):
+            if name == identity and bl == is_blacklist and path.exists():
+                return path
+        return None
+
     def enroll_image(self, image_path: str | Path, name: str, is_blacklist: bool = False) -> Tuple[bool, str]:
         """Enroll a frontal portrait directly into gallery_dir and the in-memory index (no restart needed)."""
         clean_name = "".join(ch for ch in name.strip() if ch.isalnum() or ch in {"_", "-"} or "\u4e00" <= ch <= "\u9fff")
@@ -156,6 +165,7 @@ class ArcFaceRecognizer:
         if self.mock_mode:
             dest.write_bytes(src.read_bytes())
             self._identities.append((clean_name, is_blacklist))
+            self._identity_paths.append(dest)
             return True, f"已在演示模式下登记 `{clean_name}`（{'黑名单' if is_blacklist else '白名单'}）。"
 
         if self._app is None:
@@ -168,6 +178,7 @@ class ArcFaceRecognizer:
         dest.write_bytes(src.read_bytes())
         self._index.add(embedding)
         self._identities.append((clean_name, is_blacklist))
+        self._identity_paths.append(dest)
         kind = "黑名单" if is_blacklist else "白名单"
         return True, f"已成功录入 `{clean_name}`（{kind}），已实时生效，无需重启！当前底库共 {self.gallery_size} 人。"
 

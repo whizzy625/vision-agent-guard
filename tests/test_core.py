@@ -16,7 +16,7 @@ from agent_dispatcher import GuardToolbox, HybridSOPRetriever
 from config import Settings
 from perception import Detection, DualThresholdRouter, RecognitionMatch, RouteAction, soft_nms
 from pipeline import VisionAgentGuardPipeline
-from vlm_verifier import encode_dual_images, encode_numbered_scene, parse_batch_verdicts, parse_vlm_verdict
+from vlm_verifier import encode_dual_images, encode_numbered_scene, encode_reference_image, parse_batch_verdicts, parse_vlm_verdict
 
 
 class TestSoftNMS(unittest.TestCase):
@@ -62,6 +62,15 @@ class TestDualThresholdRouter(unittest.TestCase):
         with self.assertRaises(ValueError):
             DualThresholdRouter(pass_threshold=0.4, low_threshold=0.7)
 
+    def test_per_zone_threshold_override(self) -> None:
+        # Same borderline employee score (0.68): pass in low-risk hall, verify in high-risk server corridor
+        match = RecognitionMatch(identity="alice", similarity=0.68)
+        hall = self.router.route(match, low_threshold=0.35, pass_threshold=0.65)
+        corridor = self.router.route(match, low_threshold=0.45, pass_threshold=0.80)
+        self.assertEqual(hall.action, RouteAction.DIRECT_PASS)
+        self.assertEqual(corridor.action, RouteAction.ROUTE_TO_VLM)
+        self.assertEqual(corridor.bucket, "gray_zone")
+
 
 class TestVLMVerifierSchemas(unittest.TestCase):
     def test_parse_markdown_fenced_json(self) -> None:
@@ -92,8 +101,10 @@ class TestVLMVerifierSchemas(unittest.TestCase):
             img_path = Path(tmp) / "test.jpg"
             Image.new("RGB", (400, 300), color=(90, 120, 150)).save(img_path)
             full_b64, crop_b64 = encode_dual_images(img_path, Detection(bbox=(50, 40, 220, 260), score=0.9))
+            ref_b64 = encode_reference_image(img_path)
             self.assertGreater(len(full_b64), 100)
             self.assertGreater(len(crop_b64), 100)
+            self.assertGreater(len(ref_b64), 100)
 
     def test_numbered_scene_and_batch_parser(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -173,6 +184,11 @@ class TestEndToEndPipelineMock(unittest.TestCase):
             r_normal = pipe.analyze_image(normal_img, zone_id="exhibition_hall")
             self.assertFalse(r_normal.triggered_vlm)
             self.assertFalse(r_normal.final_alert_raised)
+
+            # Live mock enrollment records reference path for 1-to-1 lookup
+            ok, _ = pipe.recognizer.enroll_image(normal_img, "demo_user", is_blacklist=False)
+            self.assertTrue(ok)
+            self.assertIsNotNone(pipe.recognizer.get_reference_path("demo_user", False))
 
             r_mask = pipe.analyze_image(mask_img, zone_id="exhibition_hall")
             self.assertTrue(r_mask.triggered_vlm)
