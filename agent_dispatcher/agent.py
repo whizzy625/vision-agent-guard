@@ -11,9 +11,11 @@ from .tools import TOOL_SCHEMAS, GuardToolbox
 AGENT_SYSTEM_PROMPT = """你是园区安防应急处置 Agent。当收到经 VLM 复核确认的有效异常事件时，请按顺序执行以下工具调用：
 1. 调用 `search_sop` 检索对应的应急预案条款；
 2. 调用 `query_recent_alerts` 查询同区域近 30 分钟的历史告警，判断是否发生告警风暴；
-3. 调用 `dispatch_work_order` 创建或合并标准化处置工单（黑名单命中用 P0，未授权越界闯入用 P1，徘徊/外围异常用 P2）。
+3. 调用 `dispatch_work_order` 创建或合并标准化处置工单（黑名单命中用 P0，未授权越界闯入用 P1，徘徊/外围/身份存疑需核查用 P2）。
 
-完成工具调用后，用简洁中文总结处置结果、命中 SOP 条款及工单号。"""
+重要规则（严禁自相矛盾）：
+- 当前事件已被 VLM 确认为**有效异常**，**严禁**引用 `SOP-01`（误报排除）或 `SOP-02`（白名单灰区放行），必须选用 `SOP-03`（P2 现场核查）、`SOP-04`（P1 应急闯入）、`SOP-05`（P0 黑名单）或 `SOP-06`（告警风暴聚合）。
+- 完成工具调用后，用简洁中文总结命中 SOP 条款、工单号与核查动作，**禁止**出现“正常放行”字样。"""
 
 
 @dataclass
@@ -98,8 +100,16 @@ class GuardDispatcherAgent:
         recent_res = self.toolbox.execute("query_recent_alerts", {"zone_id": zone_id})
         trace.append({"tool": "query_recent_alerts", "args": {"zone_id": zone_id}})
 
-        top_clause = sop_res["matches"][0]["clause_id"] if sop_res["matches"] else "SOP-04"
+        top_clause = "SOP-04"
+        for hit in sop_res.get("matches", []):
+            if hit["clause_id"] not in {"SOP-01", "SOP-02"}:
+                top_clause = hit["clause_id"]
+                break
         level = self._map_level(verdict.event_type, verdict.risk_level)
+        if top_clause == "SOP-04" and level == "P2":
+            top_clause = "SOP-03"
+        elif level == "P0":
+            top_clause = "SOP-05"
         actions = self._default_actions(level, top_clause, recent_res["alert_storm_detected"])
 
         wo_res = self.toolbox.execute(
@@ -149,13 +159,21 @@ class GuardDispatcherAgent:
         final_summary = ""
 
         for _ in range(5):
-            resp = self._client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                tools=TOOL_SCHEMAS,
-                tool_choice="auto",
-                temperature=0.1,
-            )
+            kwargs: Dict[str, Any] = {
+                "model": self.model,
+                "messages": messages,
+                "tools": TOOL_SCHEMAS,
+                "tool_choice": "auto",
+                "temperature": 0.1,
+            }
+            # Disable deep thinking on Qwen3.x Flash for fast tool-calling latency (28s -> ~2-3s)
+            if "qwen3" in self.model.lower():
+                kwargs["extra_body"] = {"enable_thinking": False}
+            try:
+                resp = self._client.chat.completions.create(**kwargs)
+            except Exception:
+                kwargs.pop("extra_body", None)
+                resp = self._client.chat.completions.create(**kwargs)
             msg = resp.choices[0].message
             if not msg.tool_calls:
                 final_summary = msg.content or ""

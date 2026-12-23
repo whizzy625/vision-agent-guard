@@ -166,6 +166,10 @@ class TestRAGAndToolbox(unittest.TestCase):
         self.assertEqual(last["level"], "P0")  # escalated from P1 to P0 at count >= 5
         self.assertEqual(last["sop_clause"], "SOP-06")
 
+        # Guardrail: valid P2 work order must never cite pass-through clause SOP-02
+        wo_fix = self.toolbox.dispatch_work_order("P2", "north_gate", "mask_or_occlusion", "hand covering eyes", "SOP-02", ["verify"])
+        self.assertEqual(wo_fix["sop_clause"], "SOP-03")
+
 
 class TestEndToEndPipelineMock(unittest.TestCase):
     def test_pipeline_routing_and_suppression(self) -> None:

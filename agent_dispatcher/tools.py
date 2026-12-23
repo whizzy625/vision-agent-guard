@@ -190,6 +190,10 @@ class GuardToolbox:
         sop_clause: str,
         actions: List[str],
     ) -> Dict[str, Any]:
+        # Guardrail: confirmed work orders (P0/P1/P2) must never cite false-alarm / pass clauses
+        if level in {"P0", "P1", "P2"} and sop_clause in {"SOP-01", "SOP-02"}:
+            sop_clause = {"P0": "SOP-05", "P1": "SOP-04", "P2": "SOP-03"}[level]
+
         now = datetime.now(timezone.utc)
         now_iso = now.isoformat()
         cutoff = (now - timedelta(minutes=self.dedup_window_minutes)).isoformat()
