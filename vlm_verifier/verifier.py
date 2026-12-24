@@ -26,13 +26,16 @@ SYSTEM_PROMPT = """你是一名部署在商场、展馆与园区非约束安防�
 - mask_or_occlusion: 白名单人员（similarity 处于灰区）因佩戴口罩、帽子、眼镜或手部非恶意遮挡导致相似度偏低
 - low_light_backlight: 白名单人员因暗光、强逆光、大角度侧脸或运动模糊导致识别置信度下降
 
-注意：当小模型判定为未登记陌生人（similarity < 0.40）且目标是清晰可见的真实自然人（非明确海报/屏幕/反光）时，在受控区域应判为 is_valid_alert=true（如 unauthorized_intrusion 或 loitering），避免漏报。
+注意：
+- 单张静态图片无法判断“徘徊”，请勿输出 loitering。
+- 当目标因捂脸、蒙面遮挡眼部等关键五官或背对无正脸导致无法确认身份时，判为 is_valid_alert=true、event_type="unclear_or_occluded"、risk_level="medium"。
+- 当小模型判定为未登记陌生人（similarity < low）且目标是清晰可见的真实自然人（非明确海报/屏幕/反光）时，判为 is_valid_alert=true、event_type="unauthorized_intrusion"、risk_level="high"。
 
 输出要求：只返回一段合法 JSON 对象，不要包含任何解释文字或 Markdown 代码块。JSON 字段如下：
 {
   "is_valid_alert": true 或 false,
   "false_positive_reason": "none | poster_or_screen | reflection | outside_zone | mask_or_occlusion | low_light_backlight",
-  "event_type": "poster_or_screen | reflection | mask_or_occlusion | low_light_backlight | outside_zone | loitering | unauthorized_intrusion | blacklist_hit",
+  "event_type": "poster_or_screen | reflection | mask_or_occlusion | low_light_backlight | outside_zone | unclear_or_occluded | unauthorized_intrusion | blacklist_hit",
   "scene_description": "客观描述目标姿态、遮挡/光照情况与周围环境",
   "risk_level": "low | medium | high",
   "confidence": 0.0 到 1.0 之间的浮点数
@@ -49,7 +52,10 @@ BATCH_SYSTEM_PROMPT = """你是一名部署在商场、展馆与园区非约束�
 - mask_or_occlusion: 白名单人员（similarity 处于灰区）因佩戴口罩、帽子、眼镜或手部非恶意遮挡导致相似度偏低
 - low_light_backlight: 白名单人员因暗光、强逆光、大角度侧脸或运动模糊导致识别置信度下降
 
-注意：当小模型判定为未登记陌生人（similarity < 0.40）且目标是清晰可见的真实自然人（非明确海报/屏幕/反光）时，在受控区域应判为 is_valid_alert=true（如 unauthorized_intrusion 或 loitering）。
+注意：
+- 单张静态图片无法判断“徘徊”，请勿输出 loitering。
+- 当目标因捂脸、背对无正脸或模糊导致无法确认身份时，判为 is_valid_alert=true、event_type="unclear_or_occluded"、risk_level="medium"。
+- 当小模型判定为未登记陌生人且目标是清晰可见的真实自然人（非明确海报/屏幕/反光）时，判为 is_valid_alert=true、event_type="unauthorized_intrusion"、risk_level="high"。
 
 输出要求：只返回一段合法 JSON 对象（不要 Markdown 代码块或额外解释），格式如下：
 {
@@ -58,7 +64,7 @@ BATCH_SYSTEM_PROMPT = """你是一名部署在商场、展馆与园区非约束�
       "target_id": 1,
       "is_valid_alert": true 或 false,
       "false_positive_reason": "none | poster_or_screen | reflection | outside_zone | mask_or_occlusion | low_light_backlight",
-      "event_type": "poster_or_screen | reflection | mask_or_occlusion | low_light_backlight | outside_zone | loitering | unauthorized_intrusion | blacklist_hit",
+      "event_type": "poster_or_screen | reflection | mask_or_occlusion | low_light_backlight | outside_zone | unclear_or_occluded | unauthorized_intrusion | blacklist_hit",
       "scene_description": "客观简洁描述该编号目标的姿态、遮挡/光照与环境",
       "risk_level": "low | medium | high",
       "confidence": 0.0 到 1.0
@@ -237,7 +243,7 @@ class VLMVerifier:
                 parsed[tid] = VLMVerdict(
                     is_valid_alert=True,
                     false_positive_reason="none",
-                    event_type="loitering" if dec.bucket == "gray_zone" else "unauthorized_intrusion",
+                    event_type="unclear_or_occluded",
                     scene_description=f"批量 VLM 未返回目标 #{tid} 的有效 JSON（{last_error[:60]}），已按保守策略转交人工核查。",
                     risk_level="medium",
                     confidence=0.35,
@@ -325,7 +331,7 @@ class VLMVerifier:
             VLMVerdict(
                 is_valid_alert=True,
                 false_positive_reason="none",
-                event_type="loitering" if decision.bucket == "gray_zone" else "unauthorized_intrusion",
+                event_type="unclear_or_occluded",
                 scene_description=f"VLM 两次返回非标准 JSON（{last_error[:80]}），已按保守策略转交人工核查。",
                 risk_level="medium",
                 confidence=0.35,
@@ -395,12 +401,12 @@ class VLMVerifier:
                 risk_level="low",
                 confidence=0.89,
             )
-        if "loiter" in name:
+        if "loiter" in name or "unclear" in name:
             return VLMVerdict(
                 is_valid_alert=True,
                 false_positive_reason="none",
-                event_type="loitering",
-                scene_description=f"未登记人员在 {zone_id} 周边长时间停留徘徊，建议派巡逻人员核实身份。",
+                event_type="unclear_or_occluded",
+                scene_description=f"{zone_id} 出现遮挡严重或无正脸目标，单帧无法确认身份，建议派巡逻人员核实。",
                 risk_level="medium",
                 confidence=0.84,
             )

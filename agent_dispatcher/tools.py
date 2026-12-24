@@ -190,9 +190,10 @@ class GuardToolbox:
         sop_clause: str,
         actions: List[str],
     ) -> Dict[str, Any]:
-        # Guardrail: confirmed work orders (P0/P1/P2) must never cite false-alarm / pass clauses
-        if level in {"P0", "P1", "P2"} and sop_clause in {"SOP-01", "SOP-02"}:
-            sop_clause = {"P0": "SOP-05", "P1": "SOP-04", "P2": "SOP-03"}[level]
+        # Deterministic 1-to-1 SOP guardrail: P0->SOP-04, P1->SOP-03, P2->SOP-02 (never SOP-01 on a ticket)
+        canonical_clause = {"P0": "SOP-04", "P1": "SOP-03", "P2": "SOP-02"}
+        if level in canonical_clause:
+            sop_clause = canonical_clause[level]
 
         now = datetime.now(timezone.utc)
         now_iso = now.isoformat()
@@ -231,9 +232,10 @@ class GuardToolbox:
                 return {
                     "ticket_id": existing["ticket_id"],
                     "merged": True,
+                    "alert_storm": new_count >= 3,
                     "alert_count": new_count,
                     "level": new_level,
-                    "sop_clause": "SOP-06" if new_count >= 3 else sop_clause,
+                    "sop_clause": canonical_clause.get(new_level, sop_clause),
                     "status": "OPEN",
                     "updated_at": now_iso,
                 }

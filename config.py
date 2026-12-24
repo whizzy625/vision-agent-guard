@@ -46,11 +46,19 @@ class Settings:
             "server_corridor": (0.45, 0.80),
         }
     )
+    # Restricted indoor zones where an unregistered person already got past the door (triggers P1).
+    # Open/entrance zones simply deny access & log during working hours (P2 only after hours).
+    restricted_zones: frozenset[str] = field(
+        default_factory=lambda: frozenset({"warehouse_dock", "server_corridor"})
+    )
 
     def get_zone_thresholds(self, zone_id: str) -> tuple[float, float]:
         return self.zone_thresholds.get(
             zone_id, (self.gray_zone_low_threshold, self.whitelist_pass_threshold)
         )
+
+    def is_restricted_zone(self, zone_id: str) -> bool:
+        return zone_id in self.restricted_zones
 
     # Detection & Soft-NMS settings
     yolo_model_path: str = field(default_factory=lambda: os.getenv("YOLO_MODEL_PATH", "yolov8n.pt"))

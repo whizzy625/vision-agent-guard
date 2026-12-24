@@ -144,13 +144,13 @@ with gr.Blocks(title="vision-agent-guard Demo") as demo:
                 img_in = gr.Image(type="pil", label="上传场景图 / 摄像头拍照")
                 zone_in = gr.Dropdown(
                     choices=[
-                        ("exhibition_hall（主展厅·低风险：0.35 / 0.65）", "exhibition_hall"),
-                        ("north_gate（园区北门·中风险：0.40 / 0.70）", "north_gate"),
-                        ("warehouse_dock（仓库出入口·中高风险：0.40 / 0.72）", "warehouse_dock"),
-                        ("server_corridor（核心机房通道·高风险：0.45 / 0.80）", "server_corridor"),
+                        ("exhibition_hall（开放主展厅 · 0.35/0.65 · 陌生人仅拒止记日志）", "exhibition_hall"),
+                        ("north_gate（门外北门 · 0.40/0.70 · 陌生人拒开门 / 夜间 P2 核查）", "north_gate"),
+                        ("warehouse_dock（仓库内部受控区 · 0.40/0.72 · 陌生人 P1 应急）", "warehouse_dock"),
+                        ("server_corridor（机房内部受控区 · 0.45/0.80 · 陌生人 P1 应急）", "server_corridor"),
                     ],
                     value="north_gate",
-                    label="监控区域 (zone_id · 自动切换对应阈值)",
+                    label="监控区域 (zone_id · 自动切换阈值与处置级别)",
                 )
                 off_hours_in = gr.Checkbox(value=False, label="非工作时段（触发更严格核查）")
                 btn = gr.Button("开始分析", variant="primary")

@@ -139,14 +139,16 @@ class TestRAGAndToolbox(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_hybrid_rag_matches_expected_clauses(self) -> None:
-        h1 = self.retriever.retrieve("poster_or_screen 宣传海报 屏幕翻拍")
+        h1 = self.retriever.retrieve("poster_or_screen 宣传海报 屏幕翻拍 误报拦截")
         self.assertEqual(h1[0]["clause_id"], "SOP-01")
-        h2 = self.retriever.retrieve("mask_or_occlusion 佩戴口罩 低置信度")
+        h1b = self.retriever.retrieve("mask_or_occlusion 佩戴口罩 白名单放行")
+        self.assertEqual(h1b[0]["clause_id"], "SOP-01")
+        h2 = self.retriever.retrieve("unclear_or_occluded 捂脸 蒙面 身份存疑 核查")
         self.assertEqual(h2[0]["clause_id"], "SOP-02")
-        h4 = self.retriever.retrieve("unauthorized_intrusion 未授权越界闯入 受控区域")
+        h3 = self.retriever.retrieve("unauthorized_intrusion 未授权陌生人 受控区域")
+        self.assertEqual(h3[0]["clause_id"], "SOP-03")
+        h4 = self.retriever.retrieve("blacklist_hit 黑名单重点人员命中")
         self.assertEqual(h4[0]["clause_id"], "SOP-04")
-        h5 = self.retriever.retrieve("blacklist_hit 黑名单重点人员命中")
-        self.assertEqual(h5[0]["clause_id"], "SOP-05")
 
     def test_alert_storm_detection_and_work_order_merging(self) -> None:
         for i in range(4):
@@ -155,20 +157,21 @@ class TestRAGAndToolbox(unittest.TestCase):
         self.assertTrue(recent["alert_storm_detected"])
         self.assertEqual(recent["recent_valid_alert_count"], 4)
 
-        wo1 = self.toolbox.dispatch_work_order("P1", "server_corridor", "unauthorized_intrusion", "first", "SOP-04", ["go"])
+        wo1 = self.toolbox.dispatch_work_order("P1", "server_corridor", "unauthorized_intrusion", "first", "SOP-03", ["go"])
         self.assertFalse(wo1["merged"])
         last = wo1
         for i in range(4):
-            last = self.toolbox.dispatch_work_order("P1", "server_corridor", "unauthorized_intrusion", f"repeat {i}", "SOP-04", ["go"])
+            last = self.toolbox.dispatch_work_order("P1", "server_corridor", "unauthorized_intrusion", f"repeat {i}", "SOP-03", ["go"])
         self.assertTrue(last["merged"])
+        self.assertTrue(last["alert_storm"])
         self.assertEqual(last["ticket_id"], wo1["ticket_id"])
         self.assertEqual(last["alert_count"], 5)
         self.assertEqual(last["level"], "P0")  # escalated from P1 to P0 at count >= 5
-        self.assertEqual(last["sop_clause"], "SOP-06")
+        self.assertEqual(last["sop_clause"], "SOP-04")  # 1-to-1 mapping: P0 -> SOP-04
 
-        # Guardrail: valid P2 work order must never cite pass-through clause SOP-02
-        wo_fix = self.toolbox.dispatch_work_order("P2", "north_gate", "mask_or_occlusion", "hand covering eyes", "SOP-02", ["verify"])
-        self.assertEqual(wo_fix["sop_clause"], "SOP-03")
+        # Guardrail: P2 work order always maps strictly to SOP-02 (never SOP-01)
+        wo_fix = self.toolbox.dispatch_work_order("P2", "north_gate", "unclear_or_occluded", "hand covering eyes", "SOP-01", ["verify"])
+        self.assertEqual(wo_fix["sop_clause"], "SOP-02")
 
 
 class TestEndToEndPipelineMock(unittest.TestCase):
@@ -204,17 +207,28 @@ class TestEndToEndPipelineMock(unittest.TestCase):
             self.assertFalse(r_poster.final_alert_raised)
             self.assertEqual(r_poster.targets[0].vlm_verdict.false_positive_reason, "poster_or_screen")
 
+            r_stranger_open = pipe.analyze_image(stranger_img, zone_id="north_gate", non_working_hours=False)
+            self.assertTrue(r_stranger_open.triggered_vlm)
+            self.assertFalse(r_stranger_open.final_alert_raised)
+            self.assertTrue(r_stranger_open.targets[0].dispatch.suppressed)
+
+            r_stranger_after_hours = pipe.analyze_image(stranger_img, zone_id="north_gate", non_working_hours=True)
+            self.assertTrue(r_stranger_after_hours.final_alert_raised)
+            self.assertEqual(r_stranger_after_hours.targets[0].dispatch.work_order["level"], "P2")
+            self.assertEqual(r_stranger_after_hours.targets[0].dispatch.work_order["sop_clause"], "SOP-02")
+
             r_stranger = pipe.analyze_image(stranger_img, zone_id="server_corridor")
             self.assertTrue(r_stranger.triggered_vlm)
             self.assertTrue(r_stranger.final_alert_raised)
             self.assertEqual(r_stranger.vlm_calls_made, 1)
             self.assertEqual(r_stranger.targets[0].dispatch.work_order["level"], "P1")
+            self.assertEqual(r_stranger.targets[0].dispatch.work_order["sop_clause"], "SOP-03")
 
             stats = pipe.toolbox.get_stats()
-            self.assertEqual(stats["total_alerts"], 3)
+            self.assertEqual(stats["total_alerts"], 5)
             self.assertEqual(stats["suppressed_false_positives"], 2)
-            self.assertEqual(stats["valid_alerts"], 1)
-            self.assertEqual(stats["total_tickets"], 1)
+            self.assertEqual(stats["valid_alerts"], 3)
+            self.assertEqual(stats["total_tickets"], 2)
 
 
 if __name__ == "__main__":

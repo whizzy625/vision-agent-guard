@@ -10,12 +10,16 @@ from .tools import TOOL_SCHEMAS, GuardToolbox
 
 AGENT_SYSTEM_PROMPT = """你是园区安防应急处置 Agent。当收到经 VLM 复核确认的有效异常事件时，请按顺序执行以下工具调用：
 1. 调用 `search_sop` 检索对应的应急预案条款；
-2. 调用 `query_recent_alerts` 查询同区域近 30 分钟的历史告警，判断是否发生告警风暴；
-3. 调用 `dispatch_work_order` 创建或合并标准化处置工单（黑名单命中用 P0，未授权越界闯入用 P1，徘徊/外围/身份存疑需核查用 P2）。
+2. 调用 `query_recent_alerts` 查询同区域近 30 分钟的历史告警，判断是否出现告警风暴（≥3 次）；
+3. 调用 `dispatch_work_order` 创建或合并标准化处置工单。
 
-重要规则（严禁自相矛盾）：
-- 当前事件已被 VLM 确认为**有效异常**，**严禁**引用 `SOP-01`（误报排除）或 `SOP-02`（白名单灰区放行），必须选用 `SOP-03`（P2 现场核查）、`SOP-04`（P1 应急闯入）、`SOP-05`（P0 黑名单）或 `SOP-06`（告警风暴聚合）。
-- 完成工具调用后，用简洁中文总结命中 SOP 条款、工单号与核查动作，**禁止**出现“正常放行”字样。"""
+唯一确定映射（严禁混淆、严禁出现“正常放行”）：
+- 黑名单命中（`blacklist_hit`）→ `P0` → `SOP-04`
+- 未授权陌生人进入受控区（`unauthorized_intrusion` / `high`）→ `P1` → `SOP-03`
+- 身份存疑或严重遮挡核查（`unclear_or_occluded` / `medium`）→ `P2` → `SOP-02`
+- `SOP-01` 仅用于不开工单的误报拦截与白名单放行，有效工单严禁引用。
+
+完成工具调用后，用简洁中文总结命中 SOP 条款、工单号、是否合并及核查动作。"""
 
 
 @dataclass
@@ -59,7 +63,13 @@ class GuardDispatcherAgent:
 
             self._client = OpenAI(api_key=api_key, base_url=base_url, timeout=45.0)
 
-    def handle(self, zone_id: str, verdict: VLMVerdict) -> AgentDispatchResult:
+    def handle(
+        self,
+        zone_id: str,
+        verdict: VLMVerdict,
+        is_restricted_zone: bool = True,
+        non_working_hours: bool = False,
+    ) -> AgentDispatchResult:
         # Always persist audit alert first (valid or suppressed false positive)
         self.toolbox.record_alert(
             zone_id=zone_id,
@@ -76,8 +86,23 @@ class GuardDispatcherAgent:
                 suppressed=True,
                 sop_matches=sop["matches"],
                 tool_trace=[{"tool": "search_sop", "output_clause": clause}],
-                summary=f"VLM 判定为误报/正常通行（{verdict.false_positive_reason}），依据 {clause} 已抑制告警并记录审计日志。",
+                summary=f"VLM 判定为误报/正常通行（{verdict.false_positive_reason}），依据 SOP-01 已抑制告警并记录审计日志。",
             )
+
+        # Business rule: open/entrance zones simply deny access & log during working hours (no P1 spam!)
+        if verdict.event_type != "blacklist_hit" and not is_restricted_zone and not non_working_hours:
+            return AgentDispatchResult(
+                suppressed=True,
+                tool_trace=[{"tool": "access_policy", "action": "deny_and_log", "zone_id": zone_id}],
+                summary=(
+                    f"区域 `{zone_id}` 属于开放/门外点位（工作时段）：已执行**拒止不开门并记录审计日志**，"
+                    "依据 SOP-01 不触发 P1 应急出警（非工作时段或门内受控区才会派单）。"
+                ),
+            )
+
+        # Open/entrance zones after hours downgrade stranger intrusion to P2 verification (not P1 emergency)
+        if verdict.event_type != "blacklist_hit" and not is_restricted_zone and non_working_hours:
+            verdict = verdict.model_copy(update={"event_type": "unclear_or_occluded", "risk_level": "medium"})
 
         if self.mock_mode or self._client is None:
             return self._deterministic_dispatch(zone_id, verdict)
@@ -100,16 +125,8 @@ class GuardDispatcherAgent:
         recent_res = self.toolbox.execute("query_recent_alerts", {"zone_id": zone_id})
         trace.append({"tool": "query_recent_alerts", "args": {"zone_id": zone_id}})
 
-        top_clause = "SOP-04"
-        for hit in sop_res.get("matches", []):
-            if hit["clause_id"] not in {"SOP-01", "SOP-02"}:
-                top_clause = hit["clause_id"]
-                break
         level = self._map_level(verdict.event_type, verdict.risk_level)
-        if top_clause == "SOP-04" and level == "P2":
-            top_clause = "SOP-03"
-        elif level == "P0":
-            top_clause = "SOP-05"
+        top_clause = {"P0": "SOP-04", "P1": "SOP-03", "P2": "SOP-02"}.get(level, "SOP-02")
         actions = self._default_actions(level, top_clause, recent_res["alert_storm_detected"])
 
         wo_res = self.toolbox.execute(
@@ -223,9 +240,7 @@ class GuardDispatcherAgent:
             return "P0"
         if risk_level == "high" or event_type == "unauthorized_intrusion":
             return "P1"
-        if risk_level == "medium" or event_type == "loitering":
-            return "P2"
-        return "INFO"
+        return "P2"
 
     @staticmethod
     def _default_actions(level: str, sop_clause: str, storm: bool) -> List[str]:
@@ -235,7 +250,7 @@ class GuardDispatcherAgent:
         elif level == "P1":
             actions.append("要求最近点位保安 3 分钟内到场核实并检查门禁状态")
         else:
-            actions.append("安排巡逻人员目视核查并登记结果回填工单")
+            actions.append("安排值班人员或巡逻保安人工核实身份，请当事人露出全脸或刷卡确认")
         if storm:
-            actions.append("近 30 分钟同区域告警频发，已触发 SOP-06 聚合防风暴并提示主管复盘")
+            actions.append("近 30 分钟同区域告警频发，已触发自动合并防风暴并提示主管复盘")
         return actions

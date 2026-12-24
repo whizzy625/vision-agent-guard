@@ -19,19 +19,19 @@
 1. **高实时本地感知与双阈值路由（`perception/`）**
    - `YOLOv8n + Gaussian Soft-NMS`（默认先框人体保留环境上下文，减少密集场景漏检与背身漏人）。
    - `InsightFace (buffalo_l / ArcFace)` 512 维 L2 归一化特征 + `FAISS IndexFlatIP` 余弦检索（未安装 `faiss` 时自动回退 NumPy 点积；含贴脸自拍 15% 外扩与全图回退检测）。
-   - **按区域风险分级动态双阈值**：开放低风险区优先省算力，高安全区宁严勿漏（支持通过 `config.py` / 环境变量定制）：
-     - `exhibition_hall`（主展厅·低风险）：`0.35 / 0.65`
-     - `north_gate`（园区北门·中风险）：`0.40 / 0.70`
-     - `warehouse_dock`（仓库出入口·中高风险）：`0.40 / 0.72`
-     - `server_corridor`（核心机房通道·高风险）：`0.45 / 0.80`
+   - **按区域风险分级动态双阈值与门禁策略**：开放/门外区（`exhibition_hall`、`north_gate`）阈值宽松且工作时段陌生人仅拒止记日志（非工作时段升级 `P2`）；门内受控区（`warehouse_dock`、`server_corridor`）阈值更严，陌生人触发 `P1` 应急工单：
+     - `exhibition_hall`（开放主展厅）：`0.35 / 0.65`
+     - `north_gate`（门外北门）：`0.40 / 0.70`
+     - `warehouse_dock`（仓库内部受控区）：`0.40 / 0.72`
+     - `server_corridor`（机房内部受控区）：`0.45 / 0.80`
    - 区分 `whitelist_high`（直接放行）、`gray_zone`、`stranger_low`、`blacklist_hit`、`no_face` 与 `off_hours_unverified`。
 2. **多模态语义复核与四层防幻觉（`vlm_verifier/`）**
    - 单目标传 **红框全图 + 局部裁剪双图**；命中 `gray_zone` / `blacklist_hit` 时自动追加第 3 张 **底库登记证件照**，由 `qwen3-vl-plus` 执行 **1 对 1 眉眼/发际线/脸型比对核验**（避免相似陌生人混过灰区）。
    - 多目标自动合并为 **`#1~#N` 编号单图单次调用**，显著降低延迟与 API 成本。
    - 枚举约束 + Markdown 代码块正则清洗 + Pydantic v2 强校验 + 报错回传重试 1 次 + **Fail-Safe 保守兜底**（连续解析失败强制转人工，不静默漏报）。
 3. **混合 RAG 预案检索与并发 Agent 处置（`agent_dispatcher/`）**
-   - 内置 `SOP-01 ~ SOP-06` 展馆/园区应急预案（[security_sop.md](data/sop_docs/security_sop.md)），采用 **BM25 + 向量 RRF 排名融合检索**（默认纯本地 `BM25 + TF-IDF` 零成本，可选切换远程 Embedding + FAISS）。
-   - 原生 OpenAI Function Calling 编排 `search_sop`、`query_recent_alerts`（30 分钟防风暴）、`dispatch_work_order`（同区域同事件自动合并，累计 ≥3 次标 `SOP-06`，≥5 次自动升级 `P2→P1→P0`）。
+   - 内置 `SOP-01 ~ SOP-04` 互斥安防预案（[security_sop.md](data/sop_docs/security_sop.md)），采用 **BM25 + 向量 RRF 排名融合检索**（默认纯本地 `BM25 + TF-IDF` 零成本，可选切换远程 Embedding + FAISS）。
+   - 原生 OpenAI Function Calling 编排 `search_sop`、`query_recent_alerts`（30 分钟防风暴）、`dispatch_work_order`（唯一映射：`P0→SOP-04`、`P1→SOP-03`、`P2→SOP-02`；同区域同事件自动合并，累计 ≥3 次标记 `alert_storm`，≥5 次自动升级 `P2→P1→P0`）。
    - `ThreadPoolExecutor` 并发派单 + `threading.RLock` 线程安全 SQLite 存储。
 4. **交付与演示界面**
    - **Gradio 3 页可视化演示台**（`app_gradio.py`）：单图/摄像头检测与处置、一键实时录入人脸名单（无需重启）、工单与统计看板。
@@ -59,7 +59,7 @@ vision-agent-guard/
 │   ├── tools.py                 # 线程安全 SQLite 工具集（防告警风暴与工单升级）
 │   └── agent.py                 # 原生 Function Calling 编排与异常重试
 ├── data/
-│   ├── sop_docs/security_sop.md # 安防应急预案（SOP-01 ~ SOP-06）
+│   ├── sop_docs/security_sop.md # 安防应急预案（SOP-01 ~ SOP-04 互斥精简版）
 │   ├── gallery/                 # 人脸底库目录（本地照片已在 .gitignore 屏蔽）
 │   ├── hard_cases/              # 难例测试集说明与 labels.example.json
 │   └── self_test/               # 个人双阈值自测说明

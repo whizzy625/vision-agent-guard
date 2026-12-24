@@ -55,7 +55,10 @@ class FrameAnalysisResult:
 
     @property
     def final_alert_raised(self) -> bool:
-        return any(t.vlm_verdict is not None and t.vlm_verdict.is_valid_alert for t in self.targets)
+        return any(
+            t.dispatch is not None and not t.dispatch.suppressed
+            for t in self.targets
+        )
 
     @property
     def pure_cv_alert_raised(self) -> bool:
@@ -189,11 +192,18 @@ class VisionAgentGuardPipeline:
         if routed_items:
             t_agent = time.perf_counter()
 
+            is_restricted = self.settings.is_restricted_zone(zone_id)
+
             def _dispatch_one(tid: int) -> Tuple[int, AgentDispatchResult, float]:
                 ta = targets[tid - 1]
                 assert ta.vlm_verdict is not None
                 t0_one = time.perf_counter()
-                res = self.agent.handle(zone_id, ta.vlm_verdict)
+                res = self.agent.handle(
+                    zone_id,
+                    ta.vlm_verdict,
+                    is_restricted_zone=is_restricted,
+                    non_working_hours=off_hours,
+                )
                 return tid, res, (time.perf_counter() - t0_one) * 1000.0
 
             if len(routed_items) == 1:
