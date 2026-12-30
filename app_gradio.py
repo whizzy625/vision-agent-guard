@@ -9,6 +9,7 @@ import gradio as gr
 from PIL import Image, ImageDraw
 
 from pipeline import VisionAgentGuardPipeline
+from run_logger import log_frame_run, new_run_id
 
 _pipeline = VisionAgentGuardPipeline()
 
@@ -44,13 +45,23 @@ def run_demo(image: Image.Image, zone_id: str, non_working_hours: bool) -> Tuple
         tmp_path = Path(tmp.name)
 
     try:
-        res = _pipeline.analyze_image(tmp_path, zone_id=zone_id, non_working_hours=non_working_hours)
+        rid = new_run_id()
+        res = _pipeline.analyze_image(tmp_path, zone_id=zone_id, non_working_hours=non_working_hours, save_log=False)
         data = res.to_dict()
         annotated = _annotate(tmp_path, data)
+        snap_path: str | None = None
+        if _pipeline.settings.enable_run_logs:
+            snap_dir = _pipeline.settings.logs_dir / "snapshots"
+            snap_dir.mkdir(parents=True, exist_ok=True)
+            snap_file = snap_dir / f"{rid}.jpg"
+            annotated.save(snap_file, format="JPEG", quality=88)
+            snap_path = str(snap_file)
+            log_frame_run(data, log_dir=_pipeline.settings.logs_dir, run_id=rid, snapshot_path=snap_path)
 
         mode_label = "真实模型 (YOLOv8 + ArcFace + Qwen3-VL)" if data["mode"] == "real" else "模拟演示模式"
         thr = data.get("active_thresholds", {})
         thr_text = f"`low={thr.get('low', 0.40):.2f} / pass={thr.get('pass', 0.70):.2f}`" if thr else ""
+        log_note = f"\n- 归因日志已保存：`logs/runs.jsonl`（ID: `{rid}`，含标注快照）" if snap_path else ""
         lines = [
             f"### 运行模式：`{mode_label}` | 区域：`{zone_id}` | 本区阈值：{thr_text}",
             (
@@ -60,7 +71,7 @@ def run_demo(image: Image.Image, zone_id: str, non_working_hours: bool) -> Tuple
                 f"- 耗时明细：小模型 `{data['cv_latency_ms']} ms` | 大模型看图 `{data['vlm_latency_ms']} ms` | "
                 f"Agent 并发派单 `{data['agent_latency_ms']} ms` | **总耗时 `{data['total_latency_ms']} ms`**"
             ),
-            f"- 最终是否产生有效告警：**{'是（已派工单）' if data['final_alert_raised'] else '否（已放行/无异常）'}**",
+            f"- 最终是否产生有效告警：**{'是（已派工单）' if data['final_alert_raised'] else '否（已放行/无异常）'}**{log_note}",
         ]
         if not data["targets"]:
             lines.append("\n> **结果：画面里没有检测到人**（不用报警，也不花 API 钱）。")

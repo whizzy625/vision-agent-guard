@@ -19,14 +19,18 @@ class RecognitionMatch:
     similarity: float
     is_blacklist: bool = False
     face_detected: bool = True
+    face_bbox: Optional[Tuple[int, int, int, int]] = None
 
     def to_dict(self) -> dict:
-        return {
+        out = {
             "identity": self.identity,
             "similarity": round(self.similarity, 4),
             "is_blacklist": self.is_blacklist,
             "face_detected": self.face_detected,
         }
+        if self.face_bbox is not None:
+            out["face_bbox"] = list(self.face_bbox)
+        return out
 
 
 def _l2_normalize(vec: np.ndarray) -> np.ndarray:
@@ -203,6 +207,7 @@ class ArcFaceRecognizer:
         cx2, cy2 = min(w, x2 + pad_x), min(h, y2 + pad_y)
         crop = bgr[cy1:cy2, cx1:cx2]
         faces = self._app.get(crop) if crop.size > 0 else []
+        offset_x, offset_y = cx1, cy1
 
         # Fallback for tight close-up selfies where a cropped frame leaves no margin for the face detector
         if not faces:
@@ -212,14 +217,24 @@ class ArcFaceRecognizer:
                 for f in full_faces
                 if x1 <= (f.bbox[0] + f.bbox[2]) / 2.0 <= x2 and y1 <= (f.bbox[1] + f.bbox[3]) / 2.0 <= y2
             ]
+            offset_x, offset_y = 0, 0
         if not faces:
             return RecognitionMatch(identity="unknown", similarity=0.0, is_blacklist=False, face_detected=False)
 
         faces.sort(key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]), reverse=True)
+        fb = faces[0].bbox
+        face_box = (
+            int(round(fb[0] + offset_x)),
+            int(round(fb[1] + offset_y)),
+            int(round(fb[2] + offset_x)),
+            int(round(fb[3] + offset_y)),
+        )
         emb = np.asarray(faces[0].normed_embedding, dtype=np.float32)
         scores, indices = self._index.search(emb, top_k=1)
         if not indices or indices[0] < 0:
-            return RecognitionMatch(identity="unknown", similarity=0.0, is_blacklist=False, face_detected=True)
+            return RecognitionMatch(
+                identity="unknown", similarity=0.0, is_blacklist=False, face_detected=True, face_bbox=face_box
+            )
 
         name, is_blacklist = self._identities[indices[0]]
         return RecognitionMatch(
@@ -227,6 +242,7 @@ class ArcFaceRecognizer:
             similarity=scores[0],
             is_blacklist=is_blacklist,
             face_detected=True,
+            face_bbox=face_box,
         )
 
     @staticmethod

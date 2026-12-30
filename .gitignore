@@ -29,6 +29,7 @@ data/self_test/*.png
 data/self_test/*.bmp
 data/self_test/*.webp
 eval/output/
+logs/
 *.pt
 *.onnx
 

@@ -9,7 +9,48 @@ from typing import Any, Dict, List, Optional, Tuple
 from agent_dispatcher import AgentDispatchResult, GuardDispatcherAgent, GuardToolbox, HybridSOPRetriever
 from config import Settings, load_settings
 from perception import ArcFaceRecognizer, Detection, DualThresholdRouter, RecognitionMatch, RouteDecision, YOLODetector
+from perception.detector import compute_iou
+import numpy as np
+from run_logger import log_frame_run, new_run_id
 from vlm_verifier import VLMVerdict, VLMVerifier
+
+
+def deduplicate_same_face_targets(targets: List["TargetAnalysis"], face_iou_threshold: float = 0.45) -> List["TargetAnalysis"]:
+    """Merge split YOLO person boxes that resolve to the exact same physical face.
+
+    Keeps the candidate with the highest ArcFace similarity (or detector score if tied/no face),
+    preventing a single raised-arms portrait from being counted multiple times or triggering redundant VLM calls.
+    """
+    if len(targets) <= 1:
+        return targets
+
+    # Prefer highest face similarity first, then detector confidence
+    ranked = sorted(
+        targets,
+        key=lambda ta: (
+            1 if ta.match.face_detected else 0,
+            ta.match.similarity,
+            ta.detection.score,
+        ),
+        reverse=True,
+    )
+    kept: List["TargetAnalysis"] = []
+    for cand in ranked:
+        fb = cand.match.face_bbox
+        if fb is not None:
+            is_dup = False
+            for prev in kept:
+                pfb = prev.match.face_bbox
+                if pfb is None:
+                    continue
+                iou = float(compute_iou(fb, np.array([pfb], dtype=np.float32))[0])
+                if iou >= face_iou_threshold:
+                    is_dup = True
+                    break
+            if is_dup:
+                continue
+        kept.append(cand)
+    return kept
 
 
 @dataclass
@@ -111,6 +152,7 @@ class VisionAgentGuardPipeline:
             base_url=self.settings.base_url,
             model=self.settings.vlm_model,
             mock_mode=self.mock_mode,
+            log_dir=self.settings.logs_dir if (self.settings.enable_run_logs and not self.mock_mode) else None,
         )
         self.retriever = HybridSOPRetriever(
             sop_path=self.settings.sop_path,
@@ -137,6 +179,9 @@ class VisionAgentGuardPipeline:
         image_path: str | Path,
         zone_id: str = "exhibition_hall",
         non_working_hours: Optional[bool] = None,
+        save_log: bool = True,
+        run_id: Optional[str] = None,
+        snapshot_path: Optional[str] = None,
     ) -> FrameAnalysisResult:
         t0 = time.perf_counter()
         off_hours = self.settings.non_working_hours if non_working_hours is None else non_working_hours
@@ -146,9 +191,8 @@ class VisionAgentGuardPipeline:
         cv_ms = (t_cv_end - t0) * 1000.0
 
         targets: List[TargetAnalysis] = []
-        routed_items: List[Tuple[int, Detection, RecognitionMatch, RouteDecision]] = []
         low_thr, pass_thr = self.settings.get_zone_thresholds(zone_id)
-        for idx, det in enumerate(detections, start=1):
+        for det in detections:
             t_rec = time.perf_counter()
             match = self.recognizer.recognize(image_path, det)
             route = self.router.route(
@@ -158,11 +202,15 @@ class VisionAgentGuardPipeline:
                 pass_threshold=pass_thr,
             )
             cv_ms += (time.perf_counter() - t_rec) * 1000.0
+            targets.append(TargetAnalysis(detection=det, match=match, route=route))
 
-            analysis = TargetAnalysis(detection=det, match=match, route=route)
-            targets.append(analysis)
-            if route.needs_vlm:
-                routed_items.append((idx, det, match, route))
+        # Deduplicate split person boxes pointing to the same physical face before calling VLM
+        targets = deduplicate_same_face_targets(targets)
+        routed_items: List[Tuple[int, Detection, RecognitionMatch, RouteDecision]] = [
+            (idx, ta.detection, ta.match, ta.route)
+            for idx, ta in enumerate(targets, start=1)
+            if ta.route.needs_vlm
+        ]
 
         # Batch multi-box VLM verification: N routed people -> 1 numbered-box API call!
         # Single gray-zone / blacklist match also passes its enrolled gallery portrait for 1-to-1 comparison.
@@ -218,7 +266,7 @@ class VisionAgentGuardPipeline:
             agent_ms = (time.perf_counter() - t_agent) * 1000.0
 
         total_ms = (time.perf_counter() - t0) * 1000.0
-        return FrameAnalysisResult(
+        result = FrameAnalysisResult(
             image_path=str(image_path),
             zone_id=zone_id,
             mode="mock" if self.mock_mode else "real",
@@ -230,3 +278,11 @@ class VisionAgentGuardPipeline:
             agent_latency_ms=agent_ms,
             total_latency_ms=total_ms,
         )
+        if save_log and self.settings.enable_run_logs:
+            log_frame_run(
+                result.to_dict(),
+                log_dir=self.settings.logs_dir,
+                run_id=run_id or new_run_id(),
+                snapshot_path=snapshot_path,
+            )
+        return result

@@ -65,7 +65,7 @@ class Settings:
     yolo_conf_threshold: float = field(default_factory=lambda: float(os.getenv("YOLO_CONF_THRESHOLD", "0.35")))
     soft_nms_iou_threshold: float = field(default_factory=lambda: float(os.getenv("SOFT_NMS_IOU_THRESHOLD", "0.50")))
     soft_nms_sigma: float = field(default_factory=lambda: float(os.getenv("SOFT_NMS_SIGMA", "0.50")))
-    soft_nms_score_threshold: float = field(default_factory=lambda: float(os.getenv("SOFT_NMS_SCORE_THRESHOLD", "0.25")))
+    soft_nms_score_threshold: float = field(default_factory=lambda: float(os.getenv("SOFT_NMS_SCORE_THRESHOLD", "0.40")))
 
     # Paths
     gallery_dir: Path = field(default_factory=lambda: Path(os.getenv("GALLERY_DIR", str(PROJECT_ROOT / "data" / "gallery"))))
@@ -76,6 +76,10 @@ class Settings:
         default_factory=lambda: Path(os.getenv("HARD_CASES_DIR", str(PROJECT_ROOT / "data" / "hard_cases")))
     )
     db_path: Path = field(default_factory=lambda: Path(os.getenv("GUARD_DB_PATH", str(PROJECT_ROOT / "data" / "guard.db"))))
+    logs_dir: Path = field(default_factory=lambda: Path(os.getenv("LOGS_DIR", str(PROJECT_ROOT / "logs"))))
+    enable_run_logs: bool = field(
+        default_factory=lambda: os.getenv("ENABLE_RUN_LOGS", "true").lower() in {"1", "true", "yes"}
+    )
 
     # Mode flags
     mock_mode: bool = field(default_factory=lambda: os.getenv("MOCK_MODE", "false").lower() in {"1", "true", "yes"})

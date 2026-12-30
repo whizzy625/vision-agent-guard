@@ -11,6 +11,7 @@ from PIL import Image, ImageDraw
 from perception.detector import Detection
 from perception.recognizer import RecognitionMatch
 from perception.router import RouteDecision
+from run_logger import log_vlm_raw_event
 
 from .schemas import VLMVerdict, extract_json_object, parse_vlm_verdict
 
@@ -152,11 +153,13 @@ class VLMVerifier:
         base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1",
         model: str = "qwen-vl-plus",
         mock_mode: bool = False,
+        log_dir: Path | None = None,
     ) -> None:
         self.api_key = api_key
         self.base_url = base_url
         self.model = model
         self.mock_mode = mock_mode or not bool(api_key.strip())
+        self.log_dir = log_dir
         self._client = None
 
         if not self.mock_mode:
@@ -226,9 +229,39 @@ class VLMVerifier:
             raw_text = resp.choices[0].message.content or ""
             try:
                 parsed = parse_batch_verdicts(raw_text)
+                if self.log_dir is not None:
+                    log_vlm_raw_event(
+                        self.log_dir,
+                        {
+                            "mode": "batch",
+                            "model": self.model,
+                            "zone_id": zone_id,
+                            "image_path": str(image_path),
+                            "target_count": len(items),
+                            "attempt": api_calls,
+                            "parsed_ok": True,
+                            "validation_error": "",
+                            "raw_text": raw_text,
+                        },
+                    )
                 break
             except Exception as exc:
                 last_error = str(exc)
+                if self.log_dir is not None:
+                    log_vlm_raw_event(
+                        self.log_dir,
+                        {
+                            "mode": "batch",
+                            "model": self.model,
+                            "zone_id": zone_id,
+                            "image_path": str(image_path),
+                            "target_count": len(items),
+                            "attempt": api_calls,
+                            "parsed_ok": False,
+                            "validation_error": last_error,
+                            "raw_text": raw_text,
+                        },
+                    )
                 messages.append({"role": "assistant", "content": raw_text})
                 messages.append(
                     {
@@ -312,9 +345,44 @@ class VLMVerifier:
             )
             raw_text = resp.choices[0].message.content or ""
             try:
-                return parse_vlm_verdict(raw_text), attempt
+                verdict = parse_vlm_verdict(raw_text)
+                if self.log_dir is not None:
+                    log_vlm_raw_event(
+                        self.log_dir,
+                        {
+                            "mode": "single_3img" if use_ref else "single_2img",
+                            "model": self.model,
+                            "zone_id": zone_id,
+                            "image_path": str(image_path),
+                            "identity": match.identity,
+                            "similarity": round(match.similarity, 4),
+                            "bucket": decision.bucket,
+                            "attempt": attempt,
+                            "parsed_ok": True,
+                            "validation_error": "",
+                            "raw_text": raw_text,
+                        },
+                    )
+                return verdict, attempt
             except Exception as exc:
                 last_error = str(exc)
+                if self.log_dir is not None:
+                    log_vlm_raw_event(
+                        self.log_dir,
+                        {
+                            "mode": "single_3img" if use_ref else "single_2img",
+                            "model": self.model,
+                            "zone_id": zone_id,
+                            "image_path": str(image_path),
+                            "identity": match.identity,
+                            "similarity": round(match.similarity, 4),
+                            "bucket": decision.bucket,
+                            "attempt": attempt,
+                            "parsed_ok": False,
+                            "validation_error": last_error,
+                            "raw_text": raw_text,
+                        },
+                    )
                 messages.append({"role": "assistant", "content": raw_text})
                 messages.append(
                     {

@@ -15,7 +15,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from agent_dispatcher import GuardToolbox, HybridSOPRetriever
 from config import Settings
 from perception import Detection, DualThresholdRouter, RecognitionMatch, RouteAction, soft_nms
-from pipeline import VisionAgentGuardPipeline
+from pipeline import TargetAnalysis, VisionAgentGuardPipeline, deduplicate_same_face_targets
 from vlm_verifier import encode_dual_images, encode_numbered_scene, encode_reference_image, parse_batch_verdicts, parse_vlm_verdict
 
 
@@ -178,7 +178,7 @@ class TestEndToEndPipelineMock(unittest.TestCase):
     def test_pipeline_routing_and_suppression(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
-            settings = Settings(db_path=tmp_dir / "guard.db", mock_mode=True)
+            settings = Settings(db_path=tmp_dir / "guard.db", logs_dir=tmp_dir / "logs", mock_mode=True)
             pipe = VisionAgentGuardPipeline(settings=settings, force_mock=True)
 
             normal_img = tmp_dir / "normal_01.jpg"
@@ -229,6 +229,36 @@ class TestEndToEndPipelineMock(unittest.TestCase):
             self.assertEqual(stats["suppressed_false_positives"], 2)
             self.assertEqual(stats["valid_alerts"], 3)
             self.assertEqual(stats["total_tickets"], 2)
+
+            # Verify EVERY frame (including direct_pass!) was written to logs/runs.jsonl
+            log_file = tmp_dir / "logs" / "runs.jsonl"
+            self.assertTrue(log_file.exists())
+            log_lines = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertEqual(len(log_lines), 6)
+            self.assertFalse(log_lines[0]["triggered_vlm"])  # direct_pass recorded!
+            self.assertEqual(log_lines[0]["targets"][0]["route"]["bucket"], "whitelist_high")
+
+    def test_deduplicate_same_face_targets_keeps_best_match(self) -> None:
+        r = DualThresholdRouter()
+        t_left = TargetAnalysis(
+            detection=Detection(bbox=(1, 8, 122, 247), score=0.65),
+            match=RecognitionMatch("schroeder", 0.67, face_bbox=(60, 50, 175, 200)),
+            route=r.route(RecognitionMatch("schroeder", 0.67)),
+        )
+        t_center = TargetAnalysis(
+            detection=Detection(bbox=(63, 38, 205, 244), score=0.48),
+            match=RecognitionMatch("schroeder", 0.79, face_bbox=(62, 52, 177, 202)),
+            route=r.route(RecognitionMatch("schroeder", 0.79)),
+        )
+        t_other = TargetAnalysis(
+            detection=Detection(bbox=(300, 40, 420, 240), score=0.80),
+            match=RecognitionMatch("stranger", 0.12, face_bbox=(320, 55, 390, 150)),
+            route=r.route(RecognitionMatch("stranger", 0.12)),
+        )
+        out = deduplicate_same_face_targets([t_left, t_center, t_other])
+        self.assertEqual(len(out), 2)
+        self.assertAlmostEqual(out[0].match.similarity, 0.79, places=2)
+        self.assertEqual(out[1].match.identity, "stranger")
 
 
 if __name__ == "__main__":
